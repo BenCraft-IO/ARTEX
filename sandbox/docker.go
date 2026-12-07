@@ -24,6 +24,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Autumn-27/artex/gitpolicy"
 )
 
 // DockerConfig configures the DockerBackend for artex-runner.
@@ -1406,6 +1408,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
 			"PYTHONDONTWRITEBYTECODE=1",
 			"PYTHONNOUSERSITE=1",
+			"GIT_EXEC_PATH=" + gitpolicy.ExecPath,
 			"HTTP_PROXY=" + proxyURL,
 			"HTTPS_PROXY=" + proxyURL,
 			"ALL_PROXY=" + socksURL,
@@ -1452,6 +1455,9 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				),
 				"NetworkMode": netName,
 			},
+		}
+		for _, kv := range gitpolicy.Env() {
+			workerSpec["Env"] = append(workerSpec["Env"].([]string), kv)
 		}
 		withCapture := b.cfg.CaptureUpstream != ""
 		if withCapture {
