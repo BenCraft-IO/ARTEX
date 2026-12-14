@@ -1552,9 +1552,11 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = agent.WithTrapPause(workCtx, func() {
 		e.Pause(t.ID, agent.AbortArtifactTrap)
-		if err := e.m.ApplyTaskPause(t.ID); err != nil {
-			log.Printf("[worker] artifact trap pause task %s: %v", t.ID, err)
-		}
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Paused = true
+			state.Queued = false
+			state.QueuedAt = 0
+		})
 	})
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
