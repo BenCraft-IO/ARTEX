@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -37,8 +38,24 @@ func verificationOf(t *testing.T, d *DB, fid int64) (status string, poe int, not
 	return
 }
 
+func bindRetestProof(t *testing.T, d *DB, fid int64) {
+	t.Helper()
+	id := fmt.Sprintf("retest-proof-%d", fid)
+	if _, err := d.Exec(`INSERT INTO traffic_evidence_snapshots
+		(id,source_traffic_id,captured_at,url,method,status,req_head,resp_head,req_hash,resp_hash,req_len,resp_len)
+		VALUES ($1,$1,0,'https://target.example/proof','GET',200,'','HTTP/1.1 200 OK','','',0,0)
+		ON CONFLICT (id) DO NOTHING`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,position)
+		VALUES ($1,$2,'proof',0) ON CONFLICT (finding_id,snapshot_id) DO NOTHING`, fid, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRetestReproducedVerifiesUnverifiedFinding(t *testing.T) {
 	d, fid := retestDB(t)
+	bindRetestProof(t, d, fid)
 	runRetest(t, d, fid, "reproduced", "still exploitable with the original PoC", "completed")
 	status, _, note := verificationOf(t, d, fid)
 	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "reproduced") {
@@ -46,8 +63,18 @@ func TestRetestReproducedVerifiesUnverifiedFinding(t *testing.T) {
 	}
 }
 
+func TestRetestDoesNotVerifyWithoutBoundProof(t *testing.T) {
+	d, fid := retestDB(t)
+	runRetest(t, d, fid, "reproduced", "still exploitable", "completed")
+	status, _, note := verificationOf(t, d, fid)
+	if status != VerificationUnverified || note != "" {
+		t.Fatalf("unbound retest promoted finding: status=%s note=%q", status, note)
+	}
+}
+
 func TestRetestFixedVerifiesAndKeepsFixedStatus(t *testing.T) {
 	d, fid := retestDB(t)
+	bindRetestProof(t, d, fid)
 	runRetest(t, d, fid, "fixed", "payload now rejected, control still works", "completed")
 	status, _, note := verificationOf(t, d, fid)
 	if status != VerificationVerified || !strings.Contains(note, "retest") || !strings.Contains(note, "fixed") {
@@ -95,6 +122,7 @@ func TestRetestUpgradesFromNotAssessedAndBlocked(t *testing.T) {
 	for _, from := range []string{VerificationNotAssessed, VerificationBlocked} {
 		t.Run(from, func(t *testing.T) {
 			d, fid := retestDB(t)
+			bindRetestProof(t, d, fid)
 			if err := d.SetFindingVerification(fid, from, 0, ""); err != nil {
 				t.Fatal(err)
 			}

@@ -11,8 +11,6 @@ import (
 )
 
 const FindingRetestAgentKey = "retester"
-
-// retestNoteSummaryRunes caps the retest summary copied into verification_note.
 const retestNoteSummaryRunes = 200
 
 // truncateRunes returns s trimmed to at most n runes, with an ellipsis when cut.
@@ -252,15 +250,14 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	if err != nil {
 		return err
 	}
-	// A completed reproduced/fixed retest is an independent proof: it upgrades the
-	// machine verification state, but only from unverified / not_assessed / blocked.
-	// A verified finding keeps its POE level and note. An inconclusive, failed or
-	// stopped retest never downgrades anything; its verdict stays in finding_retests.
-	// The human disposition (status) is not touched here.
+	// Retest prose alone cannot verify a finding. Require the finding to retain
+	// at least one bound proof artifact before accepting its retest conclusion.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
 		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
-		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
-			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
+		if _, err := tx.Exec(`UPDATE findings f SET verification_status='verified', verification_note=$2
+			WHERE f.id=$1 AND f.verification_status IN ('unverified','not_assessed','blocked')
+			AND EXISTS (SELECT 1 FROM finding_traffic_bindings b
+				WHERE b.finding_id=f.id AND b.role IN ('proof','verification'))`, findingID, note); err != nil {
 			return err
 		}
 	}
