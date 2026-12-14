@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- Target-recovered credentials are labeled separately and cannot overwrite operator-declared credentials. The task credential list shows the target origin in every locale, and agents are told to use those secrets only on their recorded domain.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
