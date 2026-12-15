@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- **`pip install` of a compatible release no longer asks as a local path.** The install ask rule treated the `~` in `package~=2.31` as a home-directory path. `~/` and a bare `~` still ask. An existing database keeps an operator-edited pattern; a row still holding the v7 seed text is rewritten (`intercept_default_rules_v8`).
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
