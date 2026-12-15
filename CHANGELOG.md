@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
-- Target-recovered credentials are labeled separately and cannot overwrite operator-declared credentials. An operator row with no password yet is still a placeholder the agent can fill; a target observation cannot. The task credential list shows the target origin in every locale, and agents are told to use those secrets only on their recorded domain.
+- Target-recovered credentials are labeled separately and cannot overwrite operator-declared credentials. An operator row with no password yet is still a placeholder the agent can fill; a target observation cannot. Filling that password leaves the row operator-sourced, so a later target observation still cannot replace it. The task credential list shows the target origin in every locale, and agents are told to use those secrets only on their recorded domain.
 
 ## [0.7.2] - 2026-12-14
 
