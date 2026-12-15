@@ -2,14 +2,17 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
 )
 
-// TaskCredential is a per-task test account (#3): either declared by the user at
-// task creation (source=user, e.g. a program-provided alias account) or registered
-// by the agent itself and recorded so it is not forgotten (source=agent).
+// TaskCredential is a per-task secret (#3, #766): declared by the user at task
+// creation (source=user), registered by the agent on the target (source=agent),
+// or recovered from the target (source=target). A target-supplied secret is for
+// that row's domain only. It is not a credential to replay at an identity
+// provider, a cloud API, or a package index.
 //
 // Passwords are encrypted at rest (secrets.go) and masked by the HTTP API; the
 // agent tools read them decrypted. Anything injected into agent context transits to the LLM
@@ -20,7 +23,7 @@ type TaskCredential struct {
 	Domain    string    `json:"domain"`
 	Username  string    `json:"username"`
 	Password  string    `json:"password"`
-	Source    string    `json:"source"` // "user" | "agent"
+	Source    string    `json:"source"` // TaskCredentialSourceUser | Agent | Target
 	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -37,23 +40,65 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
+const (
+	TaskCredentialSourceUser   = "user"
+	TaskCredentialSourceAgent  = "agent"
+	TaskCredentialSourceTarget = "target"
+)
+
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+
+func normalizeTaskCredentialSource(s string) string {
+	switch s {
+	case TaskCredentialSourceAgent, TaskCredentialSourceTarget:
+		return s
+	default:
+		return TaskCredentialSourceUser
+	}
+}
+
+// AgentWrittenCredentialSource is true for rows the agent stored, including
+// secrets recovered from the target. Those are framed together, away from
+// operator-declared accounts.
+func AgentWrittenCredentialSource(s string) bool {
+	return s == TaskCredentialSourceAgent || s == TaskCredentialSourceTarget
+}
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)
 	in.Password = strings.TrimSpace(in.Password)
 	in.Note = strings.TrimSpace(in.Note)
-	if in.Source != "agent" {
-		in.Source = "user"
-	}
+	in.Source = normalizeTaskCredentialSource(in.Source)
 	if in.Domain == "" || in.Username == "" {
 		return in, ErrTaskCredentialInvalid
 	}
-	if in.Password == "" && in.Source == "agent" {
+	if in.Password == "" && in.Source != TaskCredentialSourceUser {
 		return in, errors.New("agent-recorded credentials need the password that was set")
 	}
 	return in, nil
+}
+
+// credentialUpdateAllowed reports whether an incoming write may replace the
+// stored row. Operator passwords stay put. An operator row with no password yet
+// is the "register this account" placeholder, so the agent may fill it. A
+// target observation may not. Filling the password does not change the row's
+// source, so a later target observation still cannot replace it. The stored
+// password is ciphertext, so emptiness has to be decided after it is decrypted.
+func credentialUpdateAllowed(storedSource, storedPassword, incomingSource string) bool {
+	if storedSource != TaskCredentialSourceUser || incomingSource == TaskCredentialSourceUser {
+		return true
+	}
+	return incomingSource == TaskCredentialSourceAgent && storedPassword == ""
+}
+
+// credentialStoredSource is the source written when an update is allowed.
+// An operator row stays operator-sourced after the agent fills its password.
+func credentialStoredSource(stored, incoming string) string {
+	if stored == TaskCredentialSourceUser {
+		return TaskCredentialSourceUser
+	}
+	return incoming
 }
 
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
@@ -68,20 +113,58 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 	if err != nil {
 		return TaskCredential{}, err
 	}
+	tx, err := d.Begin()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	defer tx.Rollback()
+
 	var c TaskCredential
-	err = d.QueryRow(`
+	err = tx.QueryRow(`
 		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (task_id, domain, username) DO UPDATE
-		SET password = EXCLUDED.password,
-		    source   = EXCLUDED.source,
-		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
-		    updated_at = now()
+		ON CONFLICT (task_id, domain, username) DO NOTHING
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err == nil {
+		c.Password = in.Password
+		return c, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return TaskCredential{}, err
+	}
+	err = tx.QueryRow(`SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+		FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3 FOR UPDATE`,
+		taskID, in.Domain, in.Username).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	plain, err := openSecret(colCredPass, c.Password)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if !credentialUpdateAllowed(c.Source, plain, in.Source) {
+		c.Password = plain
+		return c, tx.Commit()
+	}
+	note := in.Note
+	if note == "" {
+		note = c.Note
+	}
+	source := credentialStoredSource(c.Source, in.Source)
+	err = tx.QueryRow(`UPDATE task_credentials
+		SET password=$2, source=$3, note=$4, updated_at=now()
+		WHERE id=$1
+		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
+		c.ID, pass, source, note).
+		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		return TaskCredential{}, err
+	}
 	c.Password = in.Password
-	return c, err
+	return c, tx.Commit()
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared
