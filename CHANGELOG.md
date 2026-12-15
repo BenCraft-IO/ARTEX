@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
+- **A `report_trap` stop is committed with the trap hash.** The hash and `status=timeout` / `end_reason=trap` are one transaction, so a crash cannot leave the hash recorded on a task that is still running. A restart that finds an uncleared trap settles it before starting workers, and refuses to start when the trap table cannot be read. The in-memory pause flag is still not used; resume stays blocked until the trap is cleared.
+
 - Target-recovered credentials are labeled separately and cannot overwrite operator-declared credentials. The task credential list shows the target origin in every locale, and agents are told to use those secrets only on their recorded domain.
 
 ## [0.7.2] - 2026-12-14
