@@ -648,7 +648,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 			}
 		}
 	} else {
-		removed, hooks, nerr := gitpolicy.NeutralizeHost(workDir, "", sessionEnv)
+		removed, hooks, nerr := gitpolicy.NeutralizePython(workDir, spec.Code, sessionEnv)
 		if nerr != nil {
 			return actool.Errorf("Error: git config in the working directory could not be neutralized: " + nerr.Error()), nil
 		}

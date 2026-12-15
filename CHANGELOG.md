@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Security
+
+- **Git helpers and continued config values can no longer skip the worker git wrapper.** `git-upload-pack`, `git-receive-pack` and `git-upload-archive` in the worker image point at `artex-git`, so a hard link of the real git binary is not left on `PATH`. A config value continued with a trailing backslash is joined before hostile keys are removed, so `url = ex\` / `t::/bin/sh` is treated as `ext::`. `config.worktree` is stripped even when `extensions.worktreeConfig` lives only in the common config, including a linked worktree that has no `config` file. On the host, a Python tool's `os.chdir` and `git -C` are neutralized with the script, and interactive `shell_send` text is neutralized from the session's last directory instead of only the directory where the shell was opened.
+
 ## [0.7.2] - 2026-12-14
 
 ### Security
