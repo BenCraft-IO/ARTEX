@@ -952,6 +952,10 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if t != nil && e.trapBlocksRevive(t.ID) {
+		log.Printf("[trap] refusing to start task %s: an uncleared report_trap is pending", t.ID)
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
@@ -1550,8 +1554,19 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
+	workCtx = agent.WithTrapPause(workCtx, func() {
+		e.Pause(t.ID, agent.AbortArtifactTrap)
+		t.updateLifecycle(func(state *taskLifecycleState) {
+			state.Paused = true
+			state.Queued = false
+			state.QueuedAt = 0
+		})
+	})
 	workCtx = intercept.WithTargetScope(workCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 	workCtx = e.withTaskSandbox(workCtx, t.ID)
+	workCtx = agent.WithTrapReporter(workCtx, func(_ context.Context, r agent.TrapReport) error {
+		return e.trapTask(t, r, name)
+	})
 	if sg := e.statefulGuardForTask(); sg != nil {
 		workCtx = intercept.WithStatefulGuard(workCtx, sg)
 		workCtx = intercept.WithStatefulActor(workCtx, t.ID, iid)

@@ -2,14 +2,17 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
 )
 
-// TaskCredential is a per-task test account (#3): either declared by the user at
-// task creation (source=user, e.g. a program-provided alias account) or registered
-// by the agent itself and recorded so it is not forgotten (source=agent).
+// TaskCredential is a per-task secret (#3, #766): declared by the user at task
+// creation (source=user), registered by the agent on the target (source=agent),
+// or recovered from the target (source=target). A target-supplied secret is for
+// that row's domain only. It is not a credential to replay at an identity
+// provider, a cloud API, or a package index.
 //
 // Passwords are encrypted at rest (secrets.go) and masked by the HTTP API; the
 // agent tools read them decrypted. Anything injected into agent context transits to the LLM
@@ -20,7 +23,7 @@ type TaskCredential struct {
 	Domain    string    `json:"domain"`
 	Username  string    `json:"username"`
 	Password  string    `json:"password"`
-	Source    string    `json:"source"` // "user" | "agent"
+	Source    string    `json:"source"` // TaskCredentialSourceUser | Agent | Target
 	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -37,20 +40,40 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
+const (
+	TaskCredentialSourceUser   = "user"
+	TaskCredentialSourceAgent  = "agent"
+	TaskCredentialSourceTarget = "target"
+)
+
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+
+func normalizeTaskCredentialSource(s string) string {
+	switch s {
+	case TaskCredentialSourceAgent, TaskCredentialSourceTarget:
+		return s
+	default:
+		return TaskCredentialSourceUser
+	}
+}
+
+// AgentWrittenCredentialSource is true for rows the agent stored, including
+// secrets recovered from the target. Those are framed together, away from
+// operator-declared accounts.
+func AgentWrittenCredentialSource(s string) bool {
+	return s == TaskCredentialSourceAgent || s == TaskCredentialSourceTarget
+}
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
 	in.Username = strings.TrimSpace(in.Username)
 	in.Password = strings.TrimSpace(in.Password)
 	in.Note = strings.TrimSpace(in.Note)
-	if in.Source != "agent" {
-		in.Source = "user"
-	}
+	in.Source = normalizeTaskCredentialSource(in.Source)
 	if in.Domain == "" || in.Username == "" {
 		return in, ErrTaskCredentialInvalid
 	}
-	if in.Password == "" && in.Source == "agent" {
+	if in.Password == "" && in.Source != TaskCredentialSourceUser {
 		return in, errors.New("agent-recorded credentials need the password that was set")
 	}
 	return in, nil
@@ -77,10 +100,24 @@ func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCre
 		    source   = EXCLUDED.source,
 		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
+		WHERE task_credentials.source <> 'user' OR EXCLUDED.source = 'user'
+		   OR (EXCLUDED.source = 'agent' AND task_credentials.password = '')
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
-	c.Password = in.Password
+	if errors.Is(err, sql.ErrNoRows) {
+		err = d.QueryRow(`SELECT id, task_id, domain, username, password, source, note, created_at, updated_at
+			FROM task_credentials WHERE task_id=$1 AND domain=$2 AND username=$3`,
+			taskID, in.Domain, in.Username).
+			Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	}
+	if err == nil {
+		if c.Source == in.Source {
+			c.Password = in.Password
+		} else {
+			c.Password, err = openSecret(colCredPass, c.Password)
+		}
+	}
 	return c, err
 }
 
