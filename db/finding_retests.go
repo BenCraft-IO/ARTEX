@@ -11,8 +11,6 @@ import (
 )
 
 const FindingRetestAgentKey = "retester"
-
-// retestNoteSummaryRunes caps the retest summary copied into verification_note.
 const retestNoteSummaryRunes = 200
 
 // truncateRunes returns s trimmed to at most n runes, with an ellipsis when cut.
@@ -252,16 +250,21 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 	if err != nil {
 		return err
 	}
-	// A completed reproduced/fixed retest is an independent proof: it upgrades the
-	// machine verification state, but only from unverified / not_assessed / blocked.
-	// A verified finding keeps its POE level and note. An inconclusive, failed or
-	// stopped retest never downgrades anything; its verdict stays in finding_retests.
-	// The human disposition (status) is not touched here.
+	// A completed reproduced or fixed retest confirms the finding, but the
+	// summary is prose. Upgrade verification only when a bound proof is more
+	// than a callback receipt. A verified finding keeps its note. Inconclusive,
+	// failed and stopped retests do not downgrade it.
 	if finalStatus == "completed" && (verdict == "reproduced" || verdict == "fixed") {
-		note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
-		if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
-			WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
+		ok, err := corroboratingProofBound(tx, findingID)
+		if err != nil {
 			return err
+		}
+		if ok {
+			note := fmt.Sprintf("retest #%d: %s — %s", id, verdict, truncateRunes(summary, retestNoteSummaryRunes))
+			if _, err := tx.Exec(`UPDATE findings SET verification_status='verified', verification_note=$2
+				WHERE id=$1 AND verification_status IN ('unverified','not_assessed','blocked')`, findingID, note); err != nil {
+				return err
+			}
 		}
 	}
 	if finalStatus == "completed" && verdict == "fixed" {
@@ -291,6 +294,26 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		return err
 	}
 	return nil
+}
+
+// corroboratingProofBound reports whether the finding has a proof or
+// verification binding that is not only a callback receipt. A receipt records
+// delivery, so it cannot carry a retest up to verified.
+func corroboratingProofBound(tx *sql.Tx, findingID int64) (bool, error) {
+	tr, err := FindingTrafficTx(tx, findingID)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range tr.Bindings {
+		if b.Role != "proof" && b.Role != "verification" {
+			continue
+		}
+		status := ResponseStatus(b.Snapshot.Status, b.Snapshot.RespHead)
+		if !CallbackReceipt(b.Snapshot.URL, status) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (d *DB) RecoverFindingRetests() error {
