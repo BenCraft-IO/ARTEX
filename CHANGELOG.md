@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Security
 
-- Target-recovered credentials are labeled separately and cannot overwrite operator-declared credentials. An operator row with no password yet is still a placeholder the agent can fill; a target observation cannot. Filling that password leaves the row operator-sourced and keeps the operator's note, so a later target observation still cannot replace it and an agent note is not shown as the operator's. The task credential list shows the target origin in every locale, and agents are told to use those secrets only on their recorded domain.
+- Target-recovered credentials are labeled separately and cannot overwrite operator-declared credentials. An operator row with no password yet is still a placeholder the agent can fill; a target observation cannot. Filling that password leaves the row operator-sourced and keeps the operator's note, so a later target observation still cannot replace it and an agent note is not shown as the operator's. An operator saving the same account with a new note replaces that note. A save the policy refuses is reported as not saved, and the stored password stays. The task credential list shows the target origin in every locale, and agents are told to use those secrets only on their recorded domain.
 
 ## [0.7.2] - 2026-12-14
 
