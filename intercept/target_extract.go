@@ -171,7 +171,19 @@ type targetList struct {
 	urls    []string // the URLs that name a target, as written
 }
 
+// namespaceHosts are URIs that identify a schema/namespace rather than name a
+// network target; a command carrying them (XML namespaces, Android schemas) must
+// not be gated on them.
+var namespaceHosts = map[string]bool{
+	"www.w3.org": true, "xml.apache.org": true, "purl.org": true,
+	"schemas.android.com": true, "schemas.microsoft.com": true,
+	"www.opengroup.org": true, "oasis-open.org": true, "whatwg.org": true,
+}
+
 func (l *targetList) add(t Target) {
+	if namespaceHosts[t.Host] {
+		return
+	}
 	if l.seen[t] {
 		return
 	}
@@ -336,7 +348,7 @@ func (l *targetList) scanWithDepth(s string, depth int) {
 				for _, host := range urlHosts(string(b[m[4]:m[5]])) {
 					// A host that is not a name ($HOST, a glob) is what the shell or the
 					// client will make of it, which the gate cannot read.
-					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) {
+					if t, ok := NormalizeTarget(scheme + host); ok && (t.Kind != TargetDomain || validHostname(t.Host)) && !appSchemeLabel(scheme, t) && !namespaceHosts[t.Host] {
 						l.add(t)
 						found = true
 					}
